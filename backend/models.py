@@ -19,3 +19,18 @@ class Pared(models.Model):
     y = models.IntegerField(default=50)
     ancho = models.IntegerField(default=50)
     alto = models.IntegerField(default=50)
+
+class EstadisticaGlobal(models.Model):
+    muertes = models.IntegerField(default=0)
+
+    @classmethod
+    def obtener(cls):
+        obj, _ = cls.objects.get_or_create(id=1)
+        return obj
+
+    @classmethod
+    def registrar_muerte(cls, cantidad=1):
+        obj = cls.obtener()
+        obj.muertes += cantidad
+        obj.save()
+        return obj.muertes

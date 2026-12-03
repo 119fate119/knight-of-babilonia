@@ -61,7 +61,7 @@ WSGI_APPLICATION = 'juego.wsgi.application'
 import dj_database_url
 
 DATABASES = {
-    'default': dj_database_url.config(default=f"postgres://alumno:ldp@db:5432/postgres")
+    'default': dj_database_url.config(default=f"postgres://alumno:ldp@localhost:5432/postgres")
 }
 
 

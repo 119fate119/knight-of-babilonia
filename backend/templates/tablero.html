@@ -1,72 +1,60 @@
 {% load static %}
 <link rel="stylesheet" href="{% static 'css/style.css' %}">
 <div class="personajes-container" style="max-width: none;">
-    <div class="personajes-grid" style="display: block;">
-        <div class="seleccionado-section" style="margin-bottom: 30px; text-align: center;">
-            <h2 style="color: #4f46e5; margin-bottom: 10px;">Tablero</h2>
-
-            {% if personaje_seleccionado %}
-            <div style="display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 16px;">
-                <img class="personaje-img" src="{{ personaje_seleccionado.imagen_url }}" alt="{{ personaje_seleccionado.nombre }}">
-                <h3 class="personaje-nombre">{{ personaje_seleccionado.nombre }}</h3>
-            </div>
-            {% endif %}
-
-            <!-- BOTÓN PARA REINICIAR EL LABERINTO -->
-            <div style="margin-bottom: 15px;">
-                <button id="btn-reiniciar" style="background-color: #4f46e5; color: white; border: none; padding: 10px 20px; font-size: 14px; border-radius: 6px; cursor: pointer; font-weight: bold;">
-                    🔄 Reiniciar Laberinto
-                </button>
-            </div>
-
-            <div class="personaje-card seleccionado-card" style="width: 75vw; margin: 0 auto; border: 2px solid #4f46e5; padding: 0; overflow: hidden;">
-                <img id="frame" alt="Tablero del juego" style="display: block; width: 100%; height: auto;">
-            </div>
+    <div class="seleccionado-section" style="text-align: center;">
+        <div class="personaje-card seleccionado-card" style="width: 75vw; margin: 0 auto; border: 2px solid #4f46e5; padding: 0; overflow: hidden;">
+            <img id="frame" src="{% url 'stream_juego' %}" alt="Tablero del juego" style="display: block; width: 100%; height: auto;">
         </div>
     </div>
 </div>
 
 <script>
-    const img = document.getElementById("frame");
-    const btnReiniciar = document.getElementById("btn-reiniciar");
-    const TECLAS = ["w", "a", "s", "d"];
-    let ultimaTecla = null;
+    const TECLAS = ["w", "a", "s", "d", "r", "enter", " "];
+    const teclasPresionadas = new Set();
 
-    async function cargarFrame(nuevoJuego = false) {
-        let url = "{% url 'generar_imagen' %}" + "?tecla=" + (ultimaTecla ?? "");
-        
-        // Si se solicita un juego nuevo, agregamos el parámetro nuevo_juego=1
-        if (nuevoJuego) {
-            url += "&nuevo_juego=1";
-        }
-
-        const res = await fetch(url);
-        const blob = await res.blob();
-        const anterior = img.src;
-        img.src = URL.createObjectURL(blob);
-        if (anterior.startsWith("blob:")) URL.revokeObjectURL(anterior);
-        
-        // Limpiamos la última tecla temporalmente para que no se repita el movimiento en el siguiente fetch normal
-        if (nuevoJuego) {
-            ultimaTecla = null;
-        }
+    function enviarInput(tecla, accion) {
+        const url = "{% url 'input_tecla' %}?tecla=" + encodeURIComponent(tecla) + "&accion=" + encodeURIComponent(accion);
+        fetch(url, { keepalive: true }).catch(() => {});
     }
 
-    // Carga inicial al entrar a la página
-    cargarFrame();
-
-    // Evento del botón de reinicio
-    btnReiniciar.addEventListener("click", () => {
-        ultimaTecla = null;
-        cargarFrame(true); // Envía nuevo_juego=1 al backend
+    // Evento Click Izquierdo (Espadazo) y Click Derecho (Boomerang)
+    document.addEventListener("mousedown", (e) => {
+        if (e.button === 0) {
+            enviarInput("click_izq", "press");
+        } else if (e.button === 2) {
+            enviarInput("click_der", "press");
+        }
     });
 
-    // Evento del teclado
+    // Evitar menú contextual del navegador al lanzar boomerang con click derecho
+    document.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+    });
+
+    // Evento keydown (solo envía una petición cuando la tecla cambia a presionada)
     document.addEventListener("keydown", (e) => {
         const tecla = e.key.toLowerCase();
         if (!TECLAS.includes(tecla)) return;
-        ultimaTecla = tecla;
-        console.log("Tecla:", tecla);
-        cargarFrame(false); // Movimiento normal sin reiniciar laberinto
+        e.preventDefault();
+        if (teclasPresionadas.has(tecla)) return;
+        teclasPresionadas.add(tecla);
+        enviarInput(tecla, "down");
+    });
+
+    // Evento keyup (notifica cuando el usuario suelta la tecla)
+    document.addEventListener("keyup", (e) => {
+        const tecla = e.key.toLowerCase();
+        if (!TECLAS.includes(tecla)) return;
+        e.preventDefault();
+        teclasPresionadas.delete(tecla);
+        enviarInput(tecla, "up");
+    });
+
+    // Si el usuario cambia de pestaña, liberar teclas activas
+    window.addEventListener("blur", () => {
+        for (const t of teclasPresionadas) {
+            enviarInput(t, "up");
+        }
+        teclasPresionadas.clear();
     });
 </script>
