@@ -71,3 +71,34 @@ def dibujar_barra_vida(
             cv2.line(img, (mx, bar_y + 1), (mx, bar_y + alto - 1), (30, 30, 30), 1)
 
     cv2.rectangle(img, (bar_x, bar_y), (bar_x + ancho, bar_y + alto), (30, 30, 30), 2)
+
+
+def dibujar_indicador_escudo(img, jugador):
+    """Caja HUD del escudo [Q] (debajo de la de [E]): activo, cooldown o listo."""
+    w = img.shape[1]
+    bx1, by1 = w - 265, 74
+    bx2, by2 = w - 42, 102
+    fps = 60.0
+    cv2.rectangle(img, (bx1, by1), (bx2, by2), (242, 248, 242), -1)
+
+    if jugador.escudo_activo:
+        frac = jugador.escudo_ticks / float(jugador.DURACION_ESCUDO_TICKS)
+        relleno = (250, 220, 140)
+        texto = f"[Q] ESCUDO ACTIVO {jugador.escudo_ticks / fps:.1f}s"
+        c_borde, c_txt = (215, 160, 40), (110, 70, 10)
+    elif jugador.cooldown_escudo_ticks > 0:
+        frac = 1.0 - jugador.cooldown_escudo_ticks / float(jugador.COOLDOWN_ESCUDO_TICKS)
+        relleno = (185, 215, 235)
+        texto = f"[Q] ESCUDO {jugador.cooldown_escudo_ticks / fps:.1f}s"
+        c_borde, c_txt = (90, 120, 145), (55, 75, 95)
+    else:
+        frac = 0.0
+        relleno = None
+        texto = "[Q] ESCUDO LISTO"
+        c_borde, c_txt = (165, 130, 45), (95, 70, 20)
+
+    ancho = int(round((bx2 - bx1 - 4) * max(0.0, min(1.0, frac))))
+    if relleno is not None and ancho > 0:
+        cv2.rectangle(img, (bx1 + 2, by1 + 2), (bx1 + 2 + ancho, by2 - 2), relleno, -1)
+    cv2.rectangle(img, (bx1, by1), (bx2, by2), c_borde, 2)
+    cv2.putText(img, texto, (bx1 + 9, by1 + 19), cv2.FONT_HERSHEY_SIMPLEX, 0.46, c_txt, 1, cv2.LINE_AA)

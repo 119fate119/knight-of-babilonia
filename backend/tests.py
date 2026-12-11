@@ -9,15 +9,18 @@ from backend.generar_imagen.Imagen import Imagen
 from backend.generar_imagen.Jugador import Jugador
 from backend.generar_imagen.LaberintoSelector import LaberintoSelector
 from backend.generar_imagen.MotorTiempoReal import MotorTiempoReal
+from backend.generar_imagen.SpriteCaballero import SpriteCaballero
+from backend.generar_imagen.SpriteJefe import SpriteJefe
 from backend.generar_imagen.combate.ataques_arena import (
     OndaSuelo,
     RayoCielo,
     RayoHorizontal,
+    actualizar_rayos,
     actualizar_rayos_cielo,
     calcular_segmentos_rayo_cielo,
 )
 from backend.generar_imagen.combate.escudo import EscudoInvulnerabilidad
-from backend.generar_imagen.combate.plataformas_dinamicas import GestorPlataformasDinamicas
+from backend.generar_imagen.combate.muros_tacticos import GestorMurosTacticos
 from backend.generar_imagen.combate.proyectiles import (
     Proyectil,
     actualizar_proyectiles,
@@ -168,58 +171,15 @@ class JugadorFisicaYOneWayTests(unittest.TestCase):
                     self.assertFalse(aabb_colisiona(hx, hy, hw, hh, ox, oy, ow, oh))
 
 
-class PlataformasNivelesTests(unittest.TestCase):
-    def test_cuatro_niveles_horizontales_sin_giro_y_arrastre(self):
+class ArenaSinPlataformasPreviasTests(unittest.TestCase):
+    def test_arena_normal_inicia_limpia_sin_plataformas_automaticas_y_limite_4(self):
         w, h = 1240, 600
-        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
-        gestor = GestorPlataformasDinamicas(w, h, rng=random.Random(9))
-        self.assertEqual(len(gestor.plataformas_actuales), 4)
+        escena = DificultadNormal()
+        self.assertEqual(escena.obtener_plataformas_atravesables(w, h), [])
 
-        alturas_iniciales = [p[1] for p in gestor.plataformas_actuales]
-        self.assertEqual(len(set(alturas_iniciales)), 4)
-
-        # Verificar separación vertical alcanzable (< 133 px) y movimiento puramente horizontal con rebote
-        ys_ord = sorted(alturas_iniciales, reverse=True)
-        self.assertLessEqual((h - 40) - ys_ord[0], 115.0)
-        for i in range(len(ys_ord) - 1):
-            self.assertLessEqual(ys_ord[i] - ys_ord[i + 1], 115.0)
-
-        for _ in range(260):
-            gestor.actualizar()
-            for idx, (px, py, pw, ph) in enumerate(gestor.plataformas_actuales):
-                self.assertAlmostEqual(py, alturas_iniciales[idx])
-                self.assertAlmostEqual(gestor.ultimos_deltas[idx][1], 0.0)
-                self.assertGreater(px, 30.0)
-                self.assertLess(px + pw, w - 30.0)
-
-        # Arrastre horizontal del jugador parado encima de la plataforma 0
-        px0, py0, pw0, _ = gestor.plataformas_actuales[0]
-        jugador = Jugador(_crear_personaje_dummy(), velocidad=6.0)
-        jugador.configurar_modo_combate(spawn_x=px0 + pw0 / 2.0 - 14.0, spawn_y=py0 - jugador.ALTO_DE_PIE)
-        jugador.actualizar_con_gravedad(
-            set(),
-            limites=(w, h),
-            obstaculos=solidos,
-            plataformas_atravesables=gestor.plataformas_actuales,
-        )
-        self.assertTrue(jugador.en_suelo)
-        x_inicial = jugador.x
-
-        for _ in range(25):
-            gestor.actualizar()
-            jugador.actualizar_con_gravedad(
-                set(),
-                limites=(w, h),
-                obstaculos=solidos,
-                plataformas_atravesables=gestor.plataformas_actuales,
-                deltas_plataformas=gestor.ultimos_deltas,
-            )
-            self.assertTrue(jugador.en_suelo)
-
-        px_final, py_final, _, _ = gestor.plataformas_actuales[0]
-        self.assertNotAlmostEqual(jugador.x, x_inicial, places=1)
-        self.assertAlmostEqual(jugador.y + jugador.alto, py_final, places=3)
-        self.assertGreaterEqual(jugador.x, px_final - 1.0)
+        jefe = JefeNormal(w_arena=w, h_arena=h, rng=random.Random(9))
+        self.assertFalse(hasattr(jefe, "gestor_plataformas"))
+        self.assertEqual(GestorMurosTacticos.MAX_MUROS, 4)
 
 
 class TrioFlechasYLineaVisionTests(unittest.TestCase):
@@ -286,6 +246,58 @@ class TrioFlechasYLineaVisionTests(unittest.TestCase):
         )
         self.assertAlmostEqual(restantes[0].vx, vx_fijado)
         self.assertAlmostEqual(restantes[0].vy, vy_fijado)
+
+
+class EscudoJugadorTests(unittest.TestCase):
+    def _jugador_en_suelo(self):
+        w, h = 1240, 600
+        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(spawn_x=300.0, spawn_y=518.0)
+        for _ in range(3):
+            jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=solidos)
+        return jugador, w, h, solidos
+
+    def test_q_activa_escudo_quieto_invulnerable_y_cooldown(self):
+        jugador, w, h, solidos = self._jugador_en_suelo()
+        x0 = jugador.x
+        jugador.actualizar_con_gravedad({"q"}, limites=(w, h), obstaculos=solidos)
+        self.assertTrue(jugador.escudo_activo)
+
+        # Invulnerable y quieto (no se mueve ni ataca) mientras dura
+        self.assertFalse(jugador.recibir_dano(1))
+        self.assertEqual(jugador.medios_corazones, Jugador.MAX_MEDIOS_CORAZONES)
+        for _ in range(Jugador.DURACION_ESCUDO_TICKS - 1):
+            jugador.actualizar_con_gravedad({"d", "click_izq"}, limites=(w, h), obstaculos=solidos)
+            self.assertAlmostEqual(jugador.x, x0)
+            self.assertEqual(jugador.atacando_ticks, 0)
+        self.assertTrue(jugador.escudo_activo)  # frame 120 de 120 aún protegido
+        jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=solidos)
+        self.assertFalse(jugador.escudo_activo)
+        self.assertEqual(jugador.cooldown_escudo_ticks, Jugador.COOLDOWN_ESCUDO_TICKS)
+
+        # Durante el cooldown Q no lo reactiva
+        jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=solidos)
+        jugador.actualizar_con_gravedad({"q"}, limites=(w, h), obstaculos=solidos)
+        self.assertFalse(jugador.escudo_activo)
+
+        for _ in range(Jugador.COOLDOWN_ESCUDO_TICKS):
+            jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=solidos)
+        jugador.actualizar_con_gravedad({"q"}, limites=(w, h), obstaculos=solidos)
+        self.assertTrue(jugador.escudo_activo)
+
+    def test_cohete_explota_contra_el_escudo(self):
+        jugador, w, h, solidos = self._jugador_en_suelo()
+        jugador.actualizar_con_gravedad({"q"}, limites=(w, h), obstaculos=solidos)
+        cx, cy = jugador.obtener_centro_escudo()
+        cohete = Proyectil(x=cx - Jugador.RADIO_ESCUDO - 12.0, y=cy, vx=6.0, vy=0.0, radio=10)
+        restantes, _, murio = actualizar_proyectiles(
+            [cohete], jugador, (1000.0, 484.0, 56.0, 76.0), w, h
+        )
+        self.assertEqual(restantes, [])
+        self.assertFalse(murio)
+        self.assertEqual(len(jugador.explosiones_escudo), 1)
+        self.assertEqual(jugador.medios_corazones, Jugador.MAX_MEDIOS_CORAZONES)
 
 
 class BoomerangTests(unittest.TestCase):
@@ -539,7 +551,7 @@ class MotorTiempoRealIntegracionTests(unittest.TestCase):
         self.assertEqual(motor.estado.modo_actual, "selector")
         self.assertEqual(motor.jugador.MAX_MEDIOS_CORAZONES, 10)
 
-        for modo in ("facil", "normal", "dificil"):
+        for modo in ("tutorial", "facil", "normal", "dificil"):
             boton = motor.estado.estado_selector["botones"][modo]
             motor.jugador.x = float(boton["px"] + 2)
             motor.jugador.y = float(boton["py"] + 2)
@@ -565,6 +577,611 @@ class MotorTiempoRealIntegracionTests(unittest.TestCase):
         self.assertNotIn("personaje_seleccionado", tablero_html)
         self.assertEqual(DificultadNormal().titulo_hud(7), "MUERTES: 7")
         self.assertEqual(Jugador.MAX_MEDIOS_CORAZONES, 10)
+
+
+class SpritesPixelArtYPlataformasDestructiblesTests(unittest.TestCase):
+    def test_animaciones_idle_caballero_y_jefe_mantienen_dimensiones_y_cambian_frames(self):
+        import numpy as np
+
+        frames_idle_pj = [SpriteCaballero.obtener_pose(f"idle_{i}")[0] for i in range(1, 5)]
+        for sp in frames_idle_pj:
+            self.assertEqual(sp.shape, (SpriteCaballero.ALTO_VISUAL_PIE, SpriteCaballero.ANCHO_VISUAL, 3))
+        self.assertFalse(np.array_equal(frames_idle_pj[0], frames_idle_pj[1]))
+        self.assertFalse(np.array_equal(frames_idle_pj[1], frames_idle_pj[2]))
+
+        sp_c1, _ = SpriteCaballero.obtener_pose("crouch_1")
+        sp_c2, _ = SpriteCaballero.obtener_pose("crouch_2")
+        self.assertEqual(sp_c1.shape, (SpriteCaballero.ALTO_VISUAL_AGACHADO, SpriteCaballero.ANCHO_VISUAL, 3))
+        self.assertFalse(np.array_equal(sp_c1, sp_c2))
+
+        sp_w1, _ = SpriteCaballero.obtener_pose("wall_slide_1")
+        sp_w2, _ = SpriteCaballero.obtener_pose("wall_slide_2")
+        self.assertEqual(sp_w1.shape, (SpriteCaballero.ALTO_VISUAL_PIE, SpriteCaballero.ANCHO_VISUAL, 3))
+        self.assertFalse(np.array_equal(sp_w1, sp_w2))
+
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(120.0, 518.0)
+        self.assertEqual(jugador.obtener_hitbox(), (120.0, 518.0, 28.0, 42.0))
+        jugador.en_suelo = True
+        poses_vistas = set()
+        for t in range(48):
+            jugador.ticks_animacion = t
+            poses_vistas.add(jugador._seleccionar_pose_actual())
+        self.assertEqual(poses_vistas, {"idle_1", "idle_2", "idle_3", "idle_4"})
+
+        for paleta in ("fase_1", "fase_2", "coloso"):
+            frames_jefe = [SpriteJefe.obtener_pose(f"idle_{i}", nombre_paleta=paleta)[0] for i in range(1, 5)]
+            for sp_j in frames_jefe:
+                self.assertEqual(sp_j.shape, (76, 56, 3))
+            self.assertFalse(np.array_equal(frames_jefe[0], frames_jefe[1]))
+            self.assertFalse(np.array_equal(frames_jefe[1], frames_jefe[2]))
+
+        for attr, grid in vars(SpriteCaballero).items():
+            if attr.startswith("GRID_"):
+                cols_esp = 16 if attr.startswith("GRID_TOP_DOWN") else 24
+                self.assertTrue(all(len(fila) == cols_esp for fila in grid), attr)
+        for attr, grid in vars(SpriteJefe).items():
+            if attr.startswith("GRID_"):
+                self.assertEqual(len(grid), 38, attr)
+                self.assertTrue(all(len(fila) == 28 for fila in grid), attr)
+
+    def test_cohete_explota_y_rompe_pedacito_en_muro_creado(self):
+        w, h = 1240, 600
+        gm = GestorMurosTacticos(w, h, rng=random.Random(15))
+        gm.pausa_activa = True
+        muro = gm.colocar_muro_directo(450.0, 420.0, 40.0, 0.0, "horizontal")
+        gm.pausa_activa = False
+        self.assertIsNotNone(muro)
+
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(90.0, 518.0)
+        boss_rect = (1000.0, 484.0, 56.0, 76.0)
+
+        # Lanzar un cohete directo al centro del muro creado por el jugador
+        cohete = Proyectil(x=muro.x + muro.ancho * 0.5, y=muro.y - 4.0, vx=0.0, vy=6.0, radio=10)
+        restantes, _, murio = actualizar_proyectiles(
+            [cohete],
+            jugador,
+            boss_rect,
+            w,
+            h,
+            gestor_muros=gm,
+        )
+        self.assertFalse(murio)
+        self.assertEqual(len(restantes), 0)
+        self.assertEqual(len(gm.explosiones), 1)
+        self.assertGreater(len(gm.particulas), 0)
+
+        rotas = int((~muro.celdas_activas).sum())
+        total = muro.filas * muro.cols
+        self.assertGreater(rotas, 0)
+        self.assertLess(rotas, total // 4)
+        # Un solo impacto de cohete rompe un pedacito pero no divide el muro entero
+        self.assertEqual(len(gm.obtener_obstaculos_solidos()), 1)
+
+    def test_cohetes_estela_humo_vs_roja_fase_2_y_parry_direccional(self):
+        w, h = 1240, 600
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(300.0, 518.0)
+        jugador.en_suelo = True
+        # Jefe arriba a la derecha (lejos de la horizontal del suelo)
+        boss_arriba = (1050.0, 140.0, 56.0, 76.0)
+
+        cohete_normal = Proyectil(x=600.0, y=300.0, vx=-5.8, vy=0.0, es_especial_fase_2=False)
+        cohete_rapido_f2 = Proyectil(
+            x=600.0, y=240.0, vx=-6.9, vy=0.0, es_especial_fase_2=True, ya_cambio_direccion=True
+        )
+        activos = [cohete_normal, cohete_rapido_f2]
+        for _ in range(4):
+            activos, _, _ = actualizar_proyectiles(activos, jugador, boss_arriba, w, h)
+
+        self.assertGreater(len(cohete_normal.estela), 0)
+        self.assertTrue(all(p["tipo"] == "humo" for p in cohete_normal.estela))
+
+        self.assertGreater(len(cohete_rapido_f2.estela), 0)
+        self.assertTrue(all(p["tipo"] in ("roja", "roja_chispa") for p in cohete_rapido_f2.estela))
+
+        # 1) Parry mirando a la DERECHA: sale horizontalmente a la derecha (vy == 0), NO apunta al jefe de arriba
+        jugador.mirando_derecha = True
+        jugador.atacando_ticks = 8
+        c_der = Proyectil(x=jugador.x + jugador.ancho + 10.0, y=535.0, vx=-5.8, vy=1.5)
+        res_der, _, _ = actualizar_proyectiles([c_der], jugador, boss_arriba, w, h, vel_retorno=11.5)
+        self.assertTrue(res_der[0].devuelto)
+        self.assertAlmostEqual(res_der[0].vx, 11.5)
+        self.assertAlmostEqual(res_der[0].vy, 0.0)
+
+        # 2) Parry mirando a la IZQUIERDA: sale horizontalmente a la izquierda (vx == -11.5, vy == 0)
+        jugador.mirando_derecha = False
+        c_izq = Proyectil(x=jugador.x - 10.0, y=535.0, vx=5.8, vy=-1.0)
+        res_izq, _, _ = actualizar_proyectiles([c_izq], jugador, boss_arriba, w, h, vel_retorno=11.5)
+        self.assertTrue(res_izq[0].devuelto)
+        self.assertAlmostEqual(res_izq[0].vx, -11.5)
+        self.assertAlmostEqual(res_izq[0].vy, 0.0)
+
+        # 3) Parry cayendo en picado (S + Click Izq en el aire): el cohete sale disparado hacia ABAJO
+        jugador.en_suelo = False
+        jugador.y = 320.0
+        jugador.atacando_ticks = 0
+        jugador.atacando_abajo = True
+        c_abajo = Proyectil(x=jugador.x + 12.0, y=jugador.y + jugador.alto + 8.0, vx=-5.8, vy=0.0)
+        res_abajo, _, _ = actualizar_proyectiles([c_abajo], jugador, boss_arriba, w, h, vel_retorno=11.5)
+        self.assertTrue(res_abajo[0].devuelto)
+        self.assertAlmostEqual(res_abajo[0].vx, 0.0)
+        self.assertAlmostEqual(res_abajo[0].vy, 11.5)
+
+    def test_laser_abre_agujero_y_divide_segmentos_solidos_en_muros_creados(self):
+        w, h = 1240, 600
+        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
+        gm = GestorMurosTacticos(w, h, rng=random.Random(7))
+        gm.pausa_activa = True
+        m_horiz = gm.colocar_muro_directo(420.0, 440.0, 30.0, 0.0, "horizontal")
+        m_lat = gm.colocar_muro_directo(700.0, 340.0, 0.0, -30.0, "lateral")
+        gm.pausa_activa = False
+
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(90.0, 518.0)
+        jugador.invulnerable_ticks = 40
+
+        # 1) Rayo horizontal que cruza tanto el muro horizontal como el lateral les abre un agujero central
+        # Para que cruce ambos, alineamos un rayo horizontal a la altura de m_horiz (que también cruza o probamos cada uno)
+        rayos_h1 = [RayoHorizontal(y=m_horiz.y - 2.0, alto=20.0, ticks_aviso=0, ticks_activo=4)]
+        actualizar_rayos(rayos_h1, jugador, w, gestor_muros=gm)
+        self.assertEqual(len(m_horiz.obtener_segmentos_solidos()), 2)
+
+        # El caballero colocado sobre el agujero central de m_horiz cae limpiamente por el hueco
+        hueco_x = m_horiz.x + m_horiz.ancho * 0.5 - jugador.ancho * 0.5
+        jugador_en_hueco = Jugador(velocidad=6.0)
+        jugador_en_hueco.configurar_modo_combate(hueco_x, m_horiz.y - jugador.ALTO_DE_PIE)
+        for _ in range(10):
+            jugador_en_hueco.actualizar_con_gravedad(
+                set(),
+                limites=(w, h),
+                obstaculos=solidos + gm.obtener_obstaculos_solidos(),
+            )
+        self.assertGreater(jugador_en_hueco.y + jugador_en_hueco.alto, m_horiz.y + 8.0)
+
+        # 2) Rayo horizontal a mitad del muro lateral vertical lo parte en tramo superior e inferior
+        rayos_h2 = [RayoHorizontal(y=m_lat.y + 45.0, alto=22.0, ticks_aviso=0, ticks_activo=4)]
+        actualizar_rayos(rayos_h2, jugador, w, gestor_muros=gm)
+        self.assertEqual(len(m_lat.obtener_segmentos_solidos()), 2)
+
+        # 3) Rayo del cielo sobre otro muro horizontal: protege al inicio y tras quemarlo abre agujero
+        gm.pausa_activa = True
+        m_techo = gm.colocar_muro_directo(920.0, 380.0, 25.0, 0.0, "horizontal")
+        gm.pausa_activa = False
+        hx_cielo = m_techo.x + m_techo.ancho * 0.5 - 22.0
+        rayos_cielo = [RayoCielo(x=hx_cielo, ancho=44.0, retraso=0, ticks_aviso=0, ticks_activo=24)]
+        jugador_bajo = Jugador(velocidad=6.0)
+        jugador_bajo.configurar_modo_combate(m_techo.x + m_techo.ancho * 0.5 - 14.0, 518.0)
+
+        actualizar_rayos_cielo(
+            rayos_cielo,
+            jugador_bajo,
+            gm.obtener_obstaculos_solidos(),
+            y_techo=30.0,
+            suelo_y=560.0,
+            gestor_muros=gm,
+        )
+        self.assertEqual(jugador_bajo.medios_corazones, 10)
+
+        jugador_bajo.invulnerable_ticks = 50
+        for _ in range(22):
+            rayos_cielo[0].ticks_activo = 10
+            actualizar_rayos_cielo(
+                rayos_cielo,
+                jugador_bajo,
+                gm.obtener_obstaculos_solidos(),
+                y_techo=30.0,
+                suelo_y=560.0,
+                gestor_muros=gm,
+            )
+        self.assertEqual(len(m_techo.obtener_segmentos_solidos()), 2)
+
+    def test_pegarse_a_pared_deslizamiento_quieto_y_sin_dano_caida(self):
+        w, h = 1240, 600
+        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(spawn_x=42.0, spawn_y=180.0)
+
+        # Choca en el aire contra la pared izquierda (x=30) y se adhiere automáticamente
+        for _ in range(4):
+            jugador.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=solidos)
+        self.assertAlmostEqual(jugador.x, 30.0)
+        self.assertEqual(jugador.en_pared, -1)
+        self.assertTrue(jugador.deslizando_en_pared)
+        self.assertTrue(jugador.mirando_derecha)
+
+        # Si se queda quieto (sin pulsar teclas), sigue adherido y cae deslizándose lento
+        y_antes = jugador.y
+        for _ in range(25):
+            jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=solidos)
+            self.assertEqual(jugador.en_pared, -1)
+            self.assertLessEqual(jugador.vy, Jugador.VEL_DESLIZAMIENTO_PARED + 1e-6)
+            self.assertIn(jugador._seleccionar_pose_actual(), ("wall_slide_1", "wall_slide_2"))
+        self.assertGreater(jugador.y, y_antes + 15.0)
+        self.assertGreater(len(jugador.particulas_pared), 0)
+
+        # Cae hasta el suelo desde gran altura (incluso soltándose con S): 0 daño por caída
+        for _ in range(90):
+            jugador.actualizar_con_gravedad({"s"}, limites=(w, h), obstaculos=solidos)
+            if jugador.en_suelo:
+                break
+        self.assertTrue(jugador.en_suelo)
+        self.assertEqual(jugador.en_pared, 0)
+        self.assertEqual(jugador.medios_corazones, Jugador.MAX_MEDIOS_CORAZONES)
+
+    def test_wall_jump_encadenado_misma_pared_y_entre_dos_paredes(self):
+        w, h = 1240, 600
+        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(spawn_x=34.0, spawn_y=450.0)
+
+        # 1) Encadenar saltos trepando por la MISMA pared izquierda
+        jugador.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=solidos)
+        self.assertEqual(jugador.en_pared, -1)
+        y_inicio = jugador.y
+
+        for _ in range(2):
+            y_prev = jugador.y
+            # Impulso diagonal hacia afuera + arriba al pulsar W en la pared
+            jugador.actualizar_con_gravedad({"w"}, limites=(w, h), obstaculos=solidos)
+            self.assertEqual(jugador.en_pared, 0)
+            self.assertGreater(jugador.vx, 5.0)
+            self.assertLess(jugador.vy, -10.0)
+
+            # Soltar W un frame y volver con 'a' hacia la misma pared para re-engancharse más arriba
+            reenganchado = False
+            for _ in range(28):
+                jugador.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=solidos)
+                if jugador.en_pared == -1:
+                    reenganchado = True
+                    break
+            self.assertTrue(reenganchado)
+            self.assertLess(jugador.y, y_prev - 45.0)
+
+        self.assertLess(jugador.y, y_inicio - 100.0)
+
+        # 2) Saltar ENTRE dos paredes verticales enfrentadas (compatible con futuras paredes dinámicas)
+        muros_corredor = solidos + [
+            (280, 100, 20, 460),   # Cara derecha en x = 300
+            (420, 100, 20, 460),   # Cara izquierda en x = 420 (hueco de 120 px)
+        ]
+        jumper = Jugador(velocidad=6.0)
+        jumper.configurar_modo_combate(spawn_x=302.0, spawn_y=430.0)
+        jumper.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=muros_corredor)
+        self.assertEqual(jumper.en_pared, -1)
+        self.assertAlmostEqual(jumper.x, 300.0)
+
+        # Salta desde el muro izquierdo (x=300) hacia el muro derecho (x=420) y se pega automáticamente
+        jumper.actualizar_con_gravedad({"w"}, limites=(w, h), obstaculos=muros_corredor)
+        toco_muro_opuesto = False
+        for _ in range(30):
+            jumper.actualizar_con_gravedad({"d"}, limites=(w, h), obstaculos=muros_corredor)
+            if jumper.en_pared == 1:
+                toco_muro_opuesto = True
+                break
+        self.assertTrue(toco_muro_opuesto)
+        self.assertAlmostEqual(jumper.x + jumper.ancho, 420.0)
+        self.assertLess(jumper.y, 430.0)
+
+        # Rebota de vuelta al muro izquierdo aún más arriba
+        y_muro_der = jumper.y
+        jumper.actualizar_con_gravedad({"w"}, limites=(w, h), obstaculos=muros_corredor)
+        volvio_muro_izq = False
+        for _ in range(30):
+            jumper.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=muros_corredor)
+            if jumper.en_pared == -1:
+                volvio_muro_izq = True
+                break
+        self.assertTrue(volvio_muro_izq)
+        self.assertAlmostEqual(jumper.x, 300.0)
+        self.assertLess(jumper.y, y_muro_der)
+
+
+class MecanicaETiempoYMurosTests(unittest.TestCase):
+    def _iniciar_motor_en_normal(self):
+        motor = MotorTiempoReal(
+            base_path=".",
+            obtener_muertes_fn=lambda: 0,
+            registrar_muerte_fn=lambda: 1,
+        )
+        motor.avanzar_tick()
+        boton_normal = motor.estado.estado_selector["botones"]["normal"]
+        motor.jugador.x = float(boton_normal["px"] + 2)
+        motor.jugador.y = float(boton_normal["py"] + 2)
+        motor.avanzar_tick(tecla_puntual="d")
+        self.assertEqual(motor.estado.modo_actual, "normal")
+        return motor
+
+    def test_mantener_e_plazo_10_segundos_y_cooldown_3_segundos(self):
+        motor = self._iniciar_motor_en_normal()
+        gm = motor.estado.gestor_muros
+        jefe = motor.estado.jefe
+        self.assertFalse(gm.pausa_activa)
+        self.assertEqual(gm.cooldown_ticks, 0)
+        self.assertEqual(GestorMurosTacticos.COOLDOWN_E_TICKS, 180)
+        self.assertEqual(GestorMurosTacticos.MAX_PAUSA_TICKS, 600)
+
+        # Mantener presionada E congela el mundo
+        motor.actualizar_input("e", "down")
+        motor.avanzar_tick()
+        self.assertTrue(gm.pausa_activa)
+
+        x_pj_0, y_pj_0 = motor.jugador.x, motor.jugador.y
+        ticks_jefe_0 = jefe.ticks
+        rayos_retraso_0 = [r.retraso for r in jefe.rayos_cielo]
+
+        for _ in range(20):
+            frame = motor.ejecutar_tick_y_renderizar()
+            self.assertIsNotNone(frame)
+        self.assertTrue(gm.pausa_activa)
+        self.assertEqual((motor.jugador.x, motor.jugador.y), (x_pj_0, y_pj_0))
+        self.assertEqual(jefe.ticks, ticks_jefe_0)
+        self.assertEqual([r.retraso for r in jefe.rayos_cielo], rayos_retraso_0)
+
+        # Al soltar E se reanuda el combate y arranca el cooldown de 3 segundos (180 ticks)
+        motor.actualizar_input("e", "up")
+        motor.avanzar_tick()
+        self.assertFalse(gm.pausa_activa)
+        self.assertEqual(gm.cooldown_ticks, 180)
+
+        # Intentar mantener E durante los 3s de cooldown no congela
+        motor.actualizar_input("e", "down")
+        motor.avanzar_tick()
+        self.assertFalse(gm.pausa_activa)
+        motor.actualizar_input("e", "up")
+
+        # Consumir los restantes ticks del cooldown de 3s
+        while gm.cooldown_ticks > 0:
+            motor.jugador.invulnerable_ticks = 10
+            motor.avanzar_tick()
+        self.assertEqual(gm.cooldown_ticks, 0)
+
+        # Si mantiene E apretada sin soltar, dura exactamente 600 frames pausados (10.0s) y al siguiente se cierra sola
+        motor.actualizar_input("e", "down")
+        motor.avanzar_tick()
+        self.assertTrue(gm.pausa_activa)
+        for _ in range(598):
+            motor.avanzar_tick()
+        self.assertTrue(gm.pausa_activa)
+        motor.avanzar_tick()
+        self.assertFalse(gm.pausa_activa)
+        self.assertEqual(gm.cooldown_ticks, 180)
+        motor.actualizar_input("e", "up")
+
+    def test_rotacion_arrastre_direccion_maximo_4_fifo_y_no_solapar_pj(self):
+        motor = self._iniciar_motor_en_normal()
+        gm = motor.estado.gestor_muros
+        motor.actualizar_input("e", "down")
+        motor.avanzar_tick()
+        self.assertTrue(gm.pausa_activa)
+        self.assertEqual(gm.orientacion_actual, "horizontal")
+
+        # No permite colocar un muro encima de la hitbox actual del Caballero
+        motor.actualizar_input("click_izq", "down", x=motor.jugador.x + 10, y=motor.jugador.y + 10)
+        motor.actualizar_input("click_izq", "up", x=motor.jugador.x + 60, y=motor.jugador.y + 10)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 0)
+
+        # Muro 1: Horizontal arrastrado hacia la derecha -> vx > 0
+        motor.actualizar_input("click_izq", "down", x=360, y=410)
+        motor.actualizar_input("click_izq", "up", x=470, y=410)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 1)
+        m1 = gm.muros[0]
+        self.assertEqual(m1.orientacion, "horizontal")
+        self.assertGreater(m1.vx, 0.0)
+        self.assertAlmostEqual(m1.vy, 0.0)
+
+        # Rotar a Lateral con Click Derecho y arrastrar hacia arriba -> vy < 0
+        motor.actualizar_input("click_der", "down", x=540, y=360)
+        motor.avanzar_tick()
+        self.assertEqual(gm.orientacion_actual, "lateral")
+
+        motor.actualizar_input("click_izq", "down", x=540, y=360)
+        motor.actualizar_input("click_izq", "up", x=540, y=240)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 2)
+        m2 = gm.muros[1]
+        self.assertEqual(m2.orientacion, "lateral")
+        self.assertLess(m2.vy, 0.0)
+
+        # Rotar de vuelta con tecla R (manteniendo E) y colocar Muro 3, Muro 4 y Muro 5 (reemplaza m1)
+        motor.actualizar_input("r", "down")
+        motor.avanzar_tick()
+        motor.actualizar_input("r", "up")
+        self.assertEqual(gm.orientacion_actual, "horizontal")
+
+        motor.actualizar_input("click_izq", "down", x=680, y=300)
+        motor.actualizar_input("click_izq", "up", x=600, y=300)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 3)
+        m3 = gm.muros[2]
+
+        motor.actualizar_input("click_izq", "down", x=820, y=250)
+        motor.actualizar_input("click_izq", "up", x=820, y=340)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 4)
+        m4 = gm.muros[3]
+
+        motor.actualizar_input("click_izq", "down", x=920, y=210)
+        motor.actualizar_input("click_izq", "up", x=860, y=210)
+        motor.avanzar_tick()
+        self.assertEqual(len(gm.muros), 4)
+        self.assertNotIn(m1, gm.muros)
+        self.assertEqual(gm.muros[0], m2)
+        self.assertEqual(gm.muros[1], m3)
+        self.assertEqual(gm.muros[2], m4)
+
+        # Al soltar E, los muros se mueven según la dirección asignada
+        x_m2_antes, y_m2_antes = m2.x, m2.y
+        motor.actualizar_input("e", "up")
+        motor.jugador.invulnerable_ticks = 10
+        motor.avanzar_tick()
+        self.assertAlmostEqual(m2.x, x_m2_antes)
+        self.assertLess(m2.y, y_m2_antes)
+
+    def test_muros_solidos_4_lados_wall_jump_en_muro_movil_y_bloqueo_ataques(self):
+        w, h = 1240, 600
+        solidos_base = DificultadNormal().obtener_obstaculos_solidos(w, h)
+        gm = GestorMurosTacticos(w, h, rng=random.Random(11))
+
+        # 1) Muro horizontal sólido por los 4 lados: bloquea salto desde ABAJO (no es one-way)
+        gm.pausa_activa = True
+        m_horiz = gm.colocar_muro_directo(300.0, 490.0, 40.0, 0.0, "horizontal")
+        gm.pausa_activa = False
+        self.assertIsNotNone(m_horiz)
+
+        jugador = Jugador(velocidad=6.0)
+        jugador.configurar_modo_combate(spawn_x=290.0, spawn_y=float(h - 40 - jugador.ALTO_DE_PIE))
+        obs = solidos_base + gm.obtener_obstaculos_solidos()
+        jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=obs)
+        self.assertTrue(jugador.en_suelo)
+
+        # Salta debajo del muro sólido horizontal (y=481..499): choca contra la cara inferior y no lo atraviesa
+        jugador.actualizar_con_gravedad({"w"}, limites=(w, h), obstaculos=obs)
+        min_y = jugador.y
+        for _ in range(18):
+            jugador.actualizar_con_gravedad(set(), limites=(w, h), obstaculos=obs)
+            min_y = min(min_y, jugador.y)
+        self.assertGreaterEqual(min_y, m_horiz.y + m_horiz.alto - 1e-4)
+
+        # 2) Muro lateral móvil: permite adherirse en el aire, ser arrastrado y hacer wall-jump
+        gm.limpiar_todo()
+        gm.pausa_activa = True
+        m_lat = gm.colocar_muro_directo(400.0, 360.0, 35.0, 0.0, "lateral")
+        gm.pausa_activa = False
+        self.assertGreater(m_lat.vx, 0.0)
+
+        escalador = Jugador(velocidad=6.0)
+        escalador.configurar_modo_combate(spawn_x=m_lat.x + m_lat.ancho + 1.0, spawn_y=340.0)
+        escalador.actualizar_con_gravedad({"a"}, limites=(w, h), obstaculos=solidos_base + gm.obtener_obstaculos_solidos())
+        self.assertEqual(escalador.en_pared, -1)
+
+        # Mientras el muro lateral viaja hacia la derecha, arrastra al Caballero adherido con él
+        x_antes = escalador.x
+        for _ in range(6):
+            gm.actualizar_tick(escalador, solidos_base)
+            escalador.actualizar_con_gravedad(
+                set(), limites=(w, h), obstaculos=solidos_base + gm.obtener_obstaculos_solidos()
+            )
+        self.assertGreater(escalador.x, x_antes + 5.0)
+        self.assertEqual(escalador.en_pared, -1)
+
+        # Wall-jump desde el muro lateral móvil
+        escalador.actualizar_con_gravedad(
+            {"w"}, limites=(w, h), obstaculos=solidos_base + gm.obtener_obstaculos_solidos()
+        )
+        self.assertEqual(escalador.en_pared, 0)
+        self.assertGreater(escalador.vx, 5.0)
+        self.assertLess(escalador.vy, -10.0)
+
+        # 3) El muro táctico intercepta cohetes enemigos con una pequeña explosión antes de golpear al PJ
+        explosiones_antes = len(gm.explosiones)
+        cohete = Proyectil(x=m_lat.x - 6.0, y=m_lat.y + 40.0, vx=6.5, vy=0.0, radio=10)
+        restantes, _, _ = actualizar_proyectiles(
+            [cohete],
+            escalador,
+            (1000.0, 480.0, 56.0, 76.0),
+            w,
+            h,
+            gestor_muros=gm,
+        )
+        self.assertEqual(len(restantes), 0)
+        self.assertEqual(len(gm.explosiones), explosiones_antes + 1)
+
+    def test_caida_espadazo_s_rebota_sin_escudo_y_atraviesa_con_escudo(self):
+        w, h = 1240, 600
+        solidos = DificultadNormal().obtener_obstaculos_solidos(w, h)
+
+        # 1) Jefe CON escudo invulnerable: 0 daño y el Caballero sigue cayendo hacia abajo sin rebotar
+        jefe_escudo = JefeNormal(w_arena=w, h_arena=h, rng=random.Random(5), activar_escudo_inicial=True)
+        jefe_escudo.rayos_cielo.clear()
+        self.assertTrue(jefe_escudo.escudo.activo)
+
+        jugador_inv = Jugador(velocidad=6.0)
+        jugador_inv.configurar_modo_combate(spawn_x=jefe_escudo.x + 14.0, spawn_y=jefe_escudo.y - 70.0)
+        jugador_inv.actualizar_con_gravedad({"s", "click_izq"}, limites=(w, h), obstaculos=solidos)
+        self.assertTrue(jugador_inv.atacando_abajo)
+        self.assertEqual(jugador_inv._seleccionar_pose_actual(), "dive_attack")
+
+        paso_a_traves = False
+        for _ in range(12):
+            jugador_inv.invulnerable_ticks = 20
+            jugador_inv.actualizar_con_gravedad({"s"}, limites=(w, h), obstaculos=solidos)
+            jefe_escudo.actualizar_tick(jugador_inv)
+            if jugador_inv.y > jefe_escudo.y + 15.0:
+                paso_a_traves = True
+                self.assertGreater(jugador_inv.vy, 0.0)
+                break
+
+        self.assertTrue(paso_a_traves)
+        self.assertEqual(jefe_escudo.vida, JefeNormal.VIDA_MAX_TOTAL)
+        self.assertGreater(jefe_escudo.escudo.ticks_feedback_bloqueo, 0)
+
+        # 2) Jefe SIN escudo (vulnerable): recibe daño y el Caballero REBOTA hacia arriba (pogo)
+        jefe_vuln = JefeNormal(w_arena=w, h_arena=h, rng=random.Random(5), activar_escudo_inicial=False)
+        jefe_vuln.ticks_prox_abanico = 999
+        jefe_vuln.ticks_prox_rayo = 999
+        jefe_vuln.ticks_prox_teleport = 999
+        self.assertFalse(jefe_vuln.escudo.activo)
+
+        jugador_pogo = Jugador(velocidad=6.0)
+        jugador_pogo.configurar_modo_combate(spawn_x=jefe_vuln.x + 14.0, spawn_y=jefe_vuln.y - 60.0)
+        jugador_pogo.actualizar_con_gravedad({"s", "click_izq"}, limites=(w, h), obstaculos=solidos)
+        self.assertTrue(jugador_pogo.atacando_abajo)
+
+        reboto = False
+        for _ in range(10):
+            jugador_pogo.actualizar_con_gravedad({"s"}, limites=(w, h), obstaculos=solidos)
+            jefe_vuln.actualizar_tick(jugador_pogo)
+            if jugador_pogo.vy < 0.0:
+                reboto = True
+                break
+
+        self.assertTrue(reboto)
+        self.assertFalse(jugador_pogo.atacando_abajo)
+        self.assertAlmostEqual(jugador_pogo.vy, Jugador.IMPULSO_REBOTE_POGO)
+        self.assertEqual(jefe_vuln.vida, JefeNormal.VIDA_MAX_TOTAL - JefeNormal.DANO_ESPADA)
+
+    def test_modo_tutorial_interactivo_practica_pogo_escudo_y_muros(self):
+        motor = MotorTiempoReal(
+            base_path=".",
+            obtener_muertes_fn=lambda: 0,
+            registrar_muerte_fn=lambda: 1,
+        )
+        motor.avanzar_tick()
+        self.assertIn("tutorial", motor.estado.estado_selector["botones"])
+        btn_tut = motor.estado.estado_selector["botones"]["tutorial"]
+        motor.jugador.x = float(btn_tut["px"] + 2)
+        motor.jugador.y = float(btn_tut["py"] + 2)
+        motor.avanzar_tick(tecla_puntual="s")
+        self.assertEqual(motor.estado.modo_actual, "tutorial")
+
+        frame = motor.ejecutar_tick_y_renderizar()
+        self.assertIsNotNone(frame)
+        self.assertTrue(frame.startswith(b"\xff\xd8"))
+
+        # Probar rebote S + Click Izq sobre el Muñeco de práctica en el Tutorial
+        tut = motor.estado.estado_tutorial
+        vida_ini = tut["vida_muneco"]
+        motor.jugador.x = 704.0
+        motor.jugador.y = 420.0
+        motor.jugador.en_suelo = False
+        motor.actualizar_input("s", "down")
+        motor.actualizar_input("click_izq", "down")
+        for _ in range(6):
+            motor.avanzar_tick()
+            if motor.jugador.vy < 0.0:
+                break
+        motor.actualizar_input("s", "up")
+        motor.actualizar_input("click_izq", "up")
+        self.assertLess(tut["vida_muneco"], vida_ini)
+        self.assertLess(motor.jugador.vy, 0.0)
+
+        # Salir del tutorial con Enter regresa al Laberinto Selector
+        motor.avanzar_tick(tecla_puntual="enter")
+        self.assertEqual(motor.estado.modo_actual, "selector")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,14 @@ def stream_juego(request):
 def input_tecla(request):
     tecla = request.GET.get("tecla", "")
     accion = request.GET.get("accion", "down")
-    MOTOR_GLOBAL.actualizar_input(tecla, accion)
+    raw_x = request.GET.get("x")
+    raw_y = request.GET.get("y")
+    try:
+        x = float(raw_x) if raw_x is not None else None
+        y = float(raw_y) if raw_y is not None else None
+    except (TypeError, ValueError):
+        x, y = None, None
+    MOTOR_GLOBAL.actualizar_input(tecla, accion, x=x, y=y)
     return JsonResponse({"ok": True})
 
 

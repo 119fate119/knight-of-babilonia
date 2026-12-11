@@ -3,35 +3,78 @@
 <div class="personajes-container" style="max-width: none;">
     <div class="seleccionado-section" style="text-align: center;">
         <div class="personaje-card seleccionado-card" style="width: 75vw; margin: 0 auto; border: 2px solid #4f46e5; padding: 0; overflow: hidden;">
-            <img id="frame" src="{% url 'stream_juego' %}" alt="Tablero del juego" style="display: block; width: 100%; height: auto;">
+            <img id="frame" src="{% url 'stream_juego' %}" alt="Tablero del juego" draggable="false" style="display: block; width: 100%; height: auto; user-select: none;">
         </div>
     </div>
 </div>
 
 <script>
-    const TECLAS = ["w", "a", "s", "d", "r", "enter", " "];
+    const TECLAS = ["w", "a", "s", "d", "e", "q", "r", "enter", " "];
     const teclasPresionadas = new Set();
+    const frameImg = document.getElementById("frame");
+    let ultimoEnvioCursor = 0;
+    let ultimoX = -1;
+    let ultimoY = -1;
 
-    function enviarInput(tecla, accion) {
-        const url = "{% url 'input_tecla' %}?tecla=" + encodeURIComponent(tecla) + "&accion=" + encodeURIComponent(accion);
+    function obtenerCoordsJuego(evt) {
+        if (!frameImg) return null;
+        const rect = frameImg.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const wNat = frameImg.naturalWidth || 1240;
+        const hNat = frameImg.naturalHeight || 600;
+        const x = Math.round(((evt.clientX - rect.left) / rect.width) * wNat);
+        const y = Math.round(((evt.clientY - rect.top) / rect.height) * hNat);
+        return {
+            x: Math.max(0, Math.min(wNat, x)),
+            y: Math.max(0, Math.min(hNat, y)),
+        };
+    }
+
+    function enviarInput(tecla, accion, coords = null) {
+        let url = "{% url 'input_tecla' %}?tecla=" + encodeURIComponent(tecla) + "&accion=" + encodeURIComponent(accion);
+        if (coords) {
+            url += "&x=" + encodeURIComponent(coords.x) + "&y=" + encodeURIComponent(coords.y);
+        }
         fetch(url, { keepalive: true }).catch(() => {});
     }
 
-    // Evento Click Izquierdo (Espadazo) y Click Derecho (Boomerang)
+    // Click Izquierdo (Espadazo o colocar/arrastrar muro en pausa E) y Click Derecho (Boomerang o rotar muro)
     document.addEventListener("mousedown", (e) => {
+        const coords = obtenerCoordsJuego(e);
         if (e.button === 0) {
-            enviarInput("click_izq", "press");
+            enviarInput("click_izq", "down", coords);
         } else if (e.button === 2) {
-            enviarInput("click_der", "press");
+            enviarInput("click_der", "down", coords);
         }
     });
 
-    // Evitar menú contextual del navegador al lanzar boomerang con click derecho
+    document.addEventListener("mouseup", (e) => {
+        const coords = obtenerCoordsJuego(e);
+        if (e.button === 0) {
+            enviarInput("click_izq", "up", coords);
+        } else if (e.button === 2) {
+            enviarInput("click_der", "up", coords);
+        }
+    });
+
+    if (frameImg) {
+        frameImg.addEventListener("mousemove", (e) => {
+            const ahora = performance.now();
+            if (ahora - ultimoEnvioCursor < 35) return;
+            const coords = obtenerCoordsJuego(e);
+            if (!coords) return;
+            if (Math.abs(coords.x - ultimoX) < 2 && Math.abs(coords.y - ultimoY) < 2) return;
+            ultimoEnvioCursor = ahora;
+            ultimoX = coords.x;
+            ultimoY = coords.y;
+            enviarInput("cursor", "move", coords);
+        });
+    }
+
     document.addEventListener("contextmenu", (e) => {
         e.preventDefault();
     });
 
-    // Evento keydown (solo envía una petición cuando la tecla cambia a presionada)
     document.addEventListener("keydown", (e) => {
         const tecla = e.key.toLowerCase();
         if (!TECLAS.includes(tecla)) return;
@@ -41,7 +84,6 @@
         enviarInput(tecla, "down");
     });
 
-    // Evento keyup (notifica cuando el usuario suelta la tecla)
     document.addEventListener("keyup", (e) => {
         const tecla = e.key.toLowerCase();
         if (!TECLAS.includes(tecla)) return;
@@ -50,7 +92,6 @@
         enviarInput(tecla, "up");
     });
 
-    // Si el usuario cambia de pestaña, liberar teclas activas
     window.addEventListener("blur", () => {
         for (const t of teclasPresionadas) {
             enviarInput(t, "up");

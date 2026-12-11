@@ -1,9 +1,10 @@
-"""Controlador del Jefe en Modo Normal: 32 HP, escudos cada 25%, tríos de flechas y plataformas por nivel."""
+"""Controlador del Jefe en Modo Normal: 32 HP, escudos cada 25%, tríos de cohetes y plataformas por nivel."""
 
 import math
 import random
 import cv2
 from backend.generar_imagen.Imagen import Imagen
+from backend.generar_imagen.SpriteJefe import SpriteJefe
 from backend.generar_imagen.combate.ataques_arena import (
     OndaSuelo,
     RayoHorizontal,
@@ -18,7 +19,6 @@ from backend.generar_imagen.combate.ataques_arena import (
 from backend.generar_imagen.combate.escudo import EscudoInvulnerabilidad
 from backend.generar_imagen.combate.hud import dibujar_barra_vida
 from backend.generar_imagen.combate.particulas import COLORES_CABALLERO, SistemaParticulas
-from backend.generar_imagen.combate.plataformas_dinamicas import GestorPlataformasDinamicas
 from backend.generar_imagen.combate.proyectiles import (
     actualizar_proyectiles,
     crear_trio_flechas_lateral,
@@ -32,10 +32,10 @@ class JefeNormal:
     Jefe de Modo Normal (2 barras completas de 32 HP):
     - Escudo de invulnerabilidad de 10s cada 25% (100%=32, 75%=24, 50%=16, 25%=8):
       bloquea todo daño y dispara una ola de rayos desde el cielo bloqueables por las
-      4 plataformas móviles por nivel (sin lanzar flechas mientras ocurre).
-    - FASE_1 (32 -> 0): Teletransporte con aviso, tríos laterales de flechas y rayos horizontales.
+      4 plataformas móviles por nivel (sin lanzar cohetes mientras ocurre).
+    - FASE_1 (32 -> 0): Teletransporte con aviso, tríos laterales de cohetes y rayos horizontales.
     - Al perder toda la vida de Fase 1, recarga su barra (32 HP) y pasa a FASE_2 (ataques más
-      rápidos, flecha especial con desvío por línea recta, plataformas rápidas y caída con ondas).
+      rápidos, cohete rápido rojo con desvío por línea recta, plataformas rápidas y caída con ondas).
     - Al perder toda la vida de Fase 2: diálogo [SI]/[NO] -> Transformación e Instakill.
     """
 
@@ -68,7 +68,6 @@ class JefeNormal:
         self.rayos = []
         self.rayos_cielo = []
         self.ondas = []
-        self.gestor_plataformas = GestorPlataformasDinamicas(self.w_arena, self.h_arena, rng=self.rng)
         self.escudo = EscudoInvulnerabilidad(
             self.VIDA_MAX_TOTAL,
             duracion_ticks=EscudoInvulnerabilidad.DURACION_DEFAULT_TICKS,
@@ -132,7 +131,7 @@ class JefeNormal:
         self.proyectiles.extend(nuevas)
 
     def _lanzar_rayo_horizontal(self):
-        alturas = (float(self.suelo_y - 48), 430.0, 330.0, 230.0)
+        alturas = (float(self.suelo_y - 48), 458.0, 364.0, 270.0, 430.0, 230.0)
         y_rayo = self.rng.choice(alturas)
         aviso = 36 if self.esta_en_fase_2_combate else 45
         self.rayos.append(RayoHorizontal(y=y_rayo, alto=22.0, ticks_aviso=aviso, ticks_activo=18))
@@ -192,7 +191,6 @@ class JefeNormal:
                 self.ticks_prox_abanico = 55
                 self.ticks_prox_rayo = 95
                 self.ticks_prox_caida = 110
-                self.gestor_plataformas.configurar_fase(True)
                 self.escudo = EscudoInvulnerabilidad(
                     self.VIDA_MAX_TOTAL,
                     duracion_ticks=EscudoInvulnerabilidad.DURACION_DEFAULT_TICKS,
@@ -208,10 +206,21 @@ class JefeNormal:
 
         self._activar_escudo_si_corresponde()
 
-    def _actualizar_movimiento_combate(self):
+    def _actualizar_movimiento_combate(self, gestor_muros=None):
         if self.cayendo_con_onda:
+            y_prev = self.y
             self.vy_jefe = min(15.0, self.vy_jefe + 0.9)
             self.y += self.vy_jefe
+
+            if gestor_muros is not None:
+                gestor_muros.aplicar_dano_laser_rect(
+                    self.x + 2.0,
+                    y_prev,
+                    self.ancho - 4.0,
+                    (self.y + self.alto) - y_prev,
+                    instantaneo=True,
+                )
+
             if self.y + self.alto >= self.suelo_y:
                 self.y = float(self.suelo_y - self.alto)
                 self.y_base = self.y
@@ -236,7 +245,7 @@ class JefeNormal:
                 self._programar_teleport()
                 self.ticks_prox_teleport = 95 if self.esta_en_fase_2_combate else 180
 
-    def actualizar_tick(self, jugador, callback_registrar_muerte=None):
+    def actualizar_tick(self, jugador, callback_registrar_muerte=None, gestor_muros=None):
         """Actualiza al jefe, escudo/ola de rayos del cielo, ataques y transiciones de fase."""
         self.ticks += 1
         self.ticks_en_fase += 1
@@ -255,7 +264,7 @@ class JefeNormal:
                 # Durante los 10s de escudo, no lanza proyectiles/rayos horizontales; cae la ola del cielo
                 self.y = self.y_base - abs(math.sin(self.ticks * 0.045)) * 18.0
             else:
-                self._actualizar_movimiento_combate()
+                self._actualizar_movimiento_combate(gestor_muros=gestor_muros)
 
                 self.ticks_prox_abanico -= 1
                 if self.ticks_prox_abanico <= 0:
@@ -281,10 +290,18 @@ class JefeNormal:
                 and jugador.ataque_id != self._ultimo_ataque_golpeado
                 and aabb_colisiona(*hitbox_espada, *boss_rect)
             ):
-                dano_acumulado += self.DANO_ESPADA
                 self._ultimo_ataque_golpeado = jugador.ataque_id
+                if self.escudo.activo:
+                    # En invulnerabilidad no recibe daño y el picado sigue pasando hacia abajo sin rebotar
+                    self.escudo.registrar_bloqueo()
+                else:
+                    dano_acumulado += self.DANO_ESPADA
+                    if jugador.atacando_abajo:
+                        jugador.rebotar_ataque_abajo()
 
             dano_acumulado += jugador.actualizar_boomerang(boss_rect)
+
+            coberturas_muros = gestor_muros.obtener_obstaculos_solidos() if gestor_muros is not None else []
 
             self.proyectiles, impactos_parry, murio_proj = actualizar_proyectiles(
                 self.proyectiles,
@@ -293,18 +310,30 @@ class JefeNormal:
                 self.w_arena,
                 self.h_arena,
                 vel_retorno=11.5,
-                plataformas=self.gestor_plataformas.plataformas_actuales,
+                plataformas=coberturas_muros,
+                gestor_muros=gestor_muros,
             )
             dano_acumulado += impactos_parry * self.DANO_PARRY
 
-            self.rayos, murio_rayo = actualizar_rayos(self.rayos, jugador, self.w_arena)
-            self.ondas, murio_onda = actualizar_ondas_suelo(self.ondas, jugador, self.w_arena)
+            self.rayos, murio_rayo = actualizar_rayos(
+                self.rayos,
+                jugador,
+                self.w_arena,
+                gestor_muros=gestor_muros,
+            )
+            self.ondas, murio_onda = actualizar_ondas_suelo(
+                self.ondas,
+                jugador,
+                self.w_arena,
+                gestor_muros=gestor_muros,
+            )
             self.rayos_cielo, murio_cielo = actualizar_rayos_cielo(
                 self.rayos_cielo,
                 jugador,
-                self.gestor_plataformas.plataformas_actuales,
+                coberturas_muros,
                 y_techo=30.0,
                 suelo_y=float(self.suelo_y),
+                gestor_muros=gestor_muros,
             )
 
             if murio_proj or murio_rayo or murio_onda or murio_cielo:
@@ -352,7 +381,7 @@ class JefeNormal:
 
         return None
 
-    def renderizar(self, img, jugador, muertes_totales):
+    def renderizar(self, img, jugador, muertes_totales, gestor_muros=None):
         h, w = img.shape[:2]
 
         if self.fase == "DERROTA":
@@ -433,16 +462,35 @@ class JefeNormal:
             )
             return
 
+        mirando_der = (jugador.x + jugador.ancho * 0.5) > (self.x + self.ancho * 0.5)
+
         if self.destino_teleport is not None and self.ticks_aviso_teleport > 0:
             tx, ty = int(round(self.destino_teleport[0])), int(round(self.destino_teleport[1]))
-            cv2.rectangle(img, (tx, ty), (tx + self.ancho, ty + self.alto), (180, 120, 230), 2)
+            if (self.ticks_aviso_teleport // 2) % 2 == 0:
+                _, mask_tp = SpriteJefe.obtener_pose("idle_1", mirando_derecha=mirando_der)
+                th, tw = mask_tp.shape[:2]
+                rx1, ry1 = max(0, tx), max(0, ty)
+                rx2, ry2 = min(w, tx + tw), min(h, ty + th)
+                if rx2 > rx1 and ry2 > ry1:
+                    sub_m = mask_tp[ry1 - ty : ry2 - ty, rx1 - tx : rx2 - tx]
+                    color_sombra = (210, 120, 245) if self.esta_en_fase_2_combate else (140, 215, 160)
+                    img[ry1:ry2, rx1:rx2][sub_m] = color_sombra
+            cv2.rectangle(img, (tx, ty), (tx + self.ancho, ty + self.alto), (180, 120, 230), 1)
 
         bx, by, bw, bh = int(round(self.x)), int(round(self.y)), int(self.ancho), int(self.alto)
         if self.fase in ("FASE_2_TRANSFORMACION", "ANIMACION_MUERTE_INSTAKILL"):
-            cv2.circle(img, (bx + bw // 2, by + bh // 2), bw + 25, (40, 40, 220), -1)
-            cv2.rectangle(img, (bx, by), (bx + bw, by + bh), (20, 20, 40), -1)
-            cv2.rectangle(img, (bx, by), (bx + bw, by + bh), (50, 50, 255), 4)
-            cv2.rectangle(img, (bx + 15, by + 25), (bx + 45, by + 42), (0, 255, 255), -1)
+            pose_coloso = "canalizar_1" if ((self.ticks // 8) % 2 == 0) else "canalizar_2"
+            cv2.circle(img, (bx + bw // 2, by + bh // 2), bw // 2 + 22, (40, 35, 190), 3)
+            SpriteJefe.dibujar_en_lienzo(
+                img,
+                bx,
+                by,
+                bw,
+                bh,
+                nombre_pose=pose_coloso,
+                nombre_paleta="coloso",
+                mirando_derecha=mirando_der,
+            )
 
             jx, jy, jw, jh = jugador.obtener_hitbox()
             cx_j = int(round(jx + jw / 2.0))
@@ -460,17 +508,31 @@ class JefeNormal:
                 self.particulas.dibujar(img)
         else:
             en_fase_2 = self.esta_en_fase_2_combate
-            color_cuerpo = (55, 45, 125) if en_fase_2 else (70, 90, 70)
-            color_borde = (35, 35, 220) if en_fase_2 else (35, 55, 35)
-            color_visor = (0, 220, 255) if en_fase_2 else (60, 70, 230)
+            paleta_jefe = "fase_2" if en_fase_2 else "fase_1"
             color_barra = (40, 40, 235) if en_fase_2 else (50, 60, 210)
 
-            if en_fase_2:
-                cv2.circle(img, (bx + bw // 2, by + bh // 2), bw, (50, 40, 150), 2)
+            canalizando = self.escudo.activo or any(r.ticks_aviso > 0 for r in self.rayos)
+            if self.cayendo_con_onda:
+                pose_jefe = "caida"
+            elif canalizando:
+                pose_jefe = "canalizar_1" if ((self.ticks // 10) % 2 == 0) else "canalizar_2"
+            else:
+                pose_jefe = ("idle_1", "idle_2", "idle_3", "idle_4")[(self.ticks // 11) % 4]
 
-            cv2.rectangle(img, (bx, by), (bx + bw, by + bh), color_cuerpo, -1)
-            cv2.rectangle(img, (bx, by), (bx + bw, by + bh), color_borde, 3)
-            cv2.rectangle(img, (bx + 10, by + 18), (bx + 32, by + 28), color_visor, -1)
+            if en_fase_2:
+                radio_aura = bw // 2 + 12 + int(round(math.sin(self.ticks * 0.12) * 3))
+                cv2.circle(img, (bx + bw // 2, by + bh // 2), radio_aura, (95, 50, 175), 2)
+
+            SpriteJefe.dibujar_en_lienzo(
+                img,
+                bx,
+                by,
+                bw,
+                bh,
+                nombre_pose=pose_jefe,
+                nombre_paleta=paleta_jefe,
+                mirando_derecha=mirando_der,
+            )
             dibujar_barra_vida(
                 img,
                 bx + bw // 2,
@@ -483,10 +545,12 @@ class JefeNormal:
             )
             self.escudo.dibujar(img, bx, by, bw, bh)
 
+        coberturas_cielo = gestor_muros.obtener_obstaculos_solidos() if gestor_muros is not None else []
+
         dibujar_rayos_cielo(
             img,
             self.rayos_cielo,
-            self.gestor_plataformas.plataformas_actuales,
+            coberturas_cielo,
             y_techo=30.0,
             suelo_y=float(self.suelo_y),
         )

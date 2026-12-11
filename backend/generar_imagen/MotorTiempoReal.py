@@ -24,6 +24,11 @@ class EstadoJuego:
     cache_fondo_modo: object = None
     cache_fondo_key: tuple | None = None
     jefe: object = None
+    gestor_muros: object = None
+    eventos_raton: list = field(default_factory=list)
+    cursor_x: float = 620.0
+    cursor_y: float = 300.0
+    estado_tutorial: dict = field(default_factory=dict)
     estado_facil: str | None = None
 
 
@@ -122,11 +127,28 @@ class MotorTiempoReal:
             return self.reiniciar_a_selector()
         return True
 
-    def actualizar_input(self, tecla, accion):
+    def actualizar_input(self, tecla, accion, x=None, y=None):
         tecla = (tecla or "").lower().strip()
         if not tecla:
             return
         with self.lock:
+            if x is not None:
+                self.estado.cursor_x = float(x)
+            if y is not None:
+                self.estado.cursor_y = float(y)
+
+            if tecla == "cursor":
+                if self.estado.gestor_muros is not None:
+                    self.estado.gestor_muros.actualizar_cursor(x, y)
+                return
+
+            if tecla in ("click_izq", "click_der") and (
+                self.estado.gestor_muros is not None and self.estado.gestor_muros.pausa_activa
+            ):
+                self.estado.eventos_raton.append((tecla, accion, x, y))
+                self.teclas_activas.discard(tecla)
+                return
+
             if accion in ("down", "press"):
                 self.teclas_activas.add(tecla)
             elif accion == "up":
@@ -159,6 +181,8 @@ class MotorTiempoReal:
                     self.estado.modo_actual = boton_pisado
                     self.teclas_activas.clear()
                     REGISTRO_DIFICULTADES[boton_pisado].iniciar(self.estado, self.jugador)
+            else:
+                self.jugador.ticks_animacion += 1
         else:
             clase_dif = REGISTRO_DIFICULTADES.get(modo_actual)
             if clase_dif is None:

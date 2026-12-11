@@ -20,14 +20,6 @@ class DificultadDificil(ArenaCombateBase):
         solidos.append((540, h - 40 - 28 - 14, 180, 14))
         return solidos
 
-    def obtener_plataformas_atravesables(self, w, h):
-        return [
-            (200, 450, 140, 22),
-            (460, 360, 130, 22),
-            (720, 270, 130, 22),
-            (960, 180, 140, 22),
-        ]
-
     def iniciar(self, estado, jugador):
         estado.cache_fondo_modo = None
         estado.cache_fondo_key = None

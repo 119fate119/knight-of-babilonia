@@ -15,6 +15,7 @@ class RayoHorizontal:
     ticks_aviso: int = 45
     ticks_activo: int = 18
     margen_x: float = 30.0
+    ya_perforo_plataformas: bool = False
 
     @property
     def esta_activo(self):
@@ -120,9 +121,9 @@ def generar_ola_rayos_cielo(w_arena, ida_y_vuelta=False, rng=None):
     return rayos
 
 
-def actualizar_rayos(rayos, jugador, w_arena):
+def actualizar_rayos(rayos, jugador, w_arena, gestor_muros=None):
     """
-    Avanza temporizadores de rayos horizontales y evalúa daño al jugador si están activos.
+    Avanza temporizadores de rayos horizontales, perfora muros creados y evalúa daño al jugador.
     Retorna (rayos_restantes, jugador_murio).
     """
     jx, jy, jw, jh = jugador.obtener_hitbox()
@@ -133,6 +134,14 @@ def actualizar_rayos(rayos, jugador, w_arena):
         if rayo.ticks_aviso > 0:
             rayo.ticks_aviso -= 1
         else:
+            if not rayo.ya_perforo_plataformas and rayo.ticks_activo > 0:
+                if gestor_muros is not None:
+                    ancho_haz = float(w_arena) - 2.0 * rayo.margen_x
+                    gestor_muros.aplicar_dano_laser_rect(
+                        rayo.margen_x, rayo.y, ancho_haz, rayo.alto, instantaneo=True
+                    )
+                rayo.ya_perforo_plataformas = True
+
             rayo.ticks_activo -= 1
             if rayo.ticks_activo >= 0 and jugador.invulnerable_ticks <= 0:
                 ancho_haz = float(w_arena) - 2.0 * rayo.margen_x
@@ -146,9 +155,17 @@ def actualizar_rayos(rayos, jugador, w_arena):
     return restantes, jugador_murio
 
 
-def actualizar_rayos_cielo(rayos_cielo, jugador, plataformas, y_techo=30.0, suelo_y=560.0):
+def actualizar_rayos_cielo(
+    rayos_cielo,
+    jugador,
+    plataformas,
+    y_techo=30.0,
+    suelo_y=560.0,
+    gestor_muros=None,
+):
     """
-    Avanza la ola de rayos del cielo, recortando cada rayo contra las plataformas para cubrirse.
+    Avanza la ola de rayos del cielo, recortando cada rayo contra los muros creados por el jugador
+    y erosionando gradualmente la superficie impactada hasta abrirle un agujero.
     Retorna (rayos_restantes, jugador_murio).
     """
     jx, jy, jw, jh = jugador.obtener_hitbox()
@@ -162,13 +179,31 @@ def actualizar_rayos_cielo(rayos_cielo, jugador, plataformas, y_techo=30.0, suel
             rayo.ticks_aviso -= 1
         else:
             rayo.ticks_activo -= 1
-            if rayo.ticks_activo >= 0 and jugador.invulnerable_ticks <= 0:
-                segmentos = calcular_segmentos_rayo_cielo(rayo.x, rayo.ancho, y_techo, suelo_y, plataformas)
-                for sx, sy, sw, sh, _ in segmentos:
-                    if aabb_colisiona(jx, jy, jw, jh, sx, sy, sw, sh):
-                        if jugador.recibir_dano(1):
-                            jugador_murio = True
-                        break
+            if rayo.ticks_activo >= 0:
+                plats_activas = (
+                    gestor_muros.obtener_obstaculos_solidos()
+                    if gestor_muros is not None
+                    else list(plataformas or ())
+                )
+
+                segmentos = calcular_segmentos_rayo_cielo(rayo.x, rayo.ancho, y_techo, suelo_y, plats_activas)
+
+                if jugador.invulnerable_ticks <= 0:
+                    for sx, sy, sw, sh, _ in segmentos:
+                        if aabb_colisiona(jx, jy, jw, jh, sx, sy, sw, sh):
+                            if jugador.recibir_dano(1):
+                                jugador_murio = True
+                            break
+
+                # Quemar gradualmente los muros tácticos que están frenando este haz vertical
+                if rayo.ticks_activo > 0 and gestor_muros is not None:
+                    for sx, sy, sw, sh, bloqueado in segmentos:
+                        if not bloqueado:
+                            continue
+                        y_impacto = sy + sh
+                        gestor_muros.aplicar_dano_laser_rect(
+                            sx, y_impacto - 1.0, sw, 6.0, instantaneo=False
+                        )
 
         if not rayo.terminado:
             restantes.append(rayo)
@@ -176,17 +211,29 @@ def actualizar_rayos_cielo(rayos_cielo, jugador, plataformas, y_techo=30.0, suel
     return restantes, jugador_murio
 
 
-def actualizar_ondas_suelo(ondas, jugador, w_arena):
+def actualizar_ondas_suelo(ondas, jugador, w_arena, gestor_muros=None):
     """
-    Avanza ondas rasantes por el piso y evalúa colisión con el jugador.
-    Retorna (ondas_restantes, jugador_murio).
+    Avanza ondas rasantes por el piso, frenándolas si chocan con muros tácticos bajos,
+    y evalúa colisión con el jugador. Retorna (ondas_restantes, jugador_murio).
     """
     jx, jy, jw, jh = jugador.obtener_hitbox()
+    muros_solidos = gestor_muros.obtener_obstaculos_solidos() if gestor_muros is not None else ()
     restantes = []
     jugador_murio = False
 
     for onda in ondas:
         onda.x += onda.vx
+        bloqueada = False
+        for mx, my, mw, mh in muros_solidos:
+            if aabb_colisiona(onda.x, onda.y, onda.ancho, onda.alto, mx, my, mw, mh):
+                gestor_muros.aplicar_dano_laser_rect(
+                    onda.x, onda.y, onda.ancho, onda.alto, instantaneo=False
+                )
+                bloqueada = True
+                break
+        if bloqueada:
+            continue
+
         if jugador.invulnerable_ticks <= 0 and aabb_colisiona(
             jx, jy, jw, jh, onda.x, onda.y, onda.ancho, onda.alto
         ):

@@ -63,9 +63,15 @@ class LaberintoSelector:
                 if 0 < cx + dx < cols - 1 and 0 < cy + dy < filas - 1:
                     grid[cy + dy][cx + dx] = 0
 
-        # Definir los 3 botones en 3 bordes distintos (Izquierdo, Superior, Derecho)
-        # Cada botón ocupa un bloque de celdas y se conecta directamente al árbol del laberinto
+        # Definir los 4 botones en los 4 bordes (Izquierdo, Superior, Derecho e Inferior para TUTORIAL)
         botones = {
+            "tutorial": {
+                "etiqueta": "TUTORIAL",
+                "celda_x": cx - 1,
+                "celda_y": filas - 2,
+                "ancho_celdas": 3,
+                "alto_celdas": 1,
+            },
             "facil": {
                 "etiqueta": "FACIL",
                 "celda_x": 1,
@@ -101,6 +107,8 @@ class LaberintoSelector:
                         # Abrir también la celda adyacente hacia el interior
                         if gy == 1 and gy + 1 < filas - 1:
                             grid[gy + 1][gx] = 0
+                        if gy == filas - 2 and gy - 1 > 0:
+                            grid[gy - 1][gx] = 0
                         if gx == 1 and gx + 1 < cols - 1:
                             grid[gy][gx + 1] = 0
                         if gx == cols - 2 and gx - 1 > 0:
@@ -163,12 +171,17 @@ class LaberintoSelector:
                     pt2 = ((x + 1) * tam, (y + 1) * tam)
                     cv2.rectangle(img, pt1, pt2, cls.COLOR_PARED, -1)
 
-        # 2. Dibujar los 3 botones repartidos en los bordes con el estilo del laberinto
+        # 2. Dibujar los botones repartidos en los bordes con el estilo del laberinto
         for clave, b in estado["botones"].items():
             x1, y1 = b["px"] + 2, b["py"] + 2
             x2, y2 = b["px"] + b["pw"] - 2, b["py"] + b["ph"] - 2
-            cv2.rectangle(img, (x1, y1), (x2, y2), cls.COLOR_FONDO_BOTON, -1)
-            cv2.rectangle(img, (x1, y1), (x2, y2), cls.COLOR_BORDE_BOTON, 3)
+            es_tutorial = clave == "tutorial"
+            fondo_btn = (225, 246, 255) if es_tutorial else cls.COLOR_FONDO_BOTON
+            borde_btn = (45, 130, 185) if es_tutorial else cls.COLOR_BORDE_BOTON
+            color_txt = (25, 95, 145) if es_tutorial else (40, 110, 40)
+
+            cv2.rectangle(img, (x1, y1), (x2, y2), fondo_btn, -1)
+            cv2.rectangle(img, (x1, y1), (x2, y2), borde_btn, 3)
 
             cx = b["px"] + b["pw"] // 2
             cy = b["py"] + b["ph"] // 2
@@ -177,8 +190,8 @@ class LaberintoSelector:
                 b["etiqueta"],
                 cx,
                 cy,
-                escala=0.65,
-                color=(40, 110, 40),
+                escala=0.62 if es_tutorial else 0.65,
+                color=color_txt,
                 grosor=2,
             )
 

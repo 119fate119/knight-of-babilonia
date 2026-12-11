@@ -14,8 +14,8 @@ from backend.generar_imagen.combate.ataques_arena import (
 from backend.generar_imagen.combate.boomerang import Boomerang
 from backend.generar_imagen.combate.escudo import EscudoInvulnerabilidad
 from backend.generar_imagen.combate.hud import dibujar_barra_vida, dibujar_corazones
+from backend.generar_imagen.combate.muros_tacticos import GestorMurosTacticos, MuroTactico
 from backend.generar_imagen.combate.particulas import COLORES_CABALLERO, SistemaParticulas
-from backend.generar_imagen.combate.plataformas_dinamicas import GestorPlataformasDinamicas
 from backend.generar_imagen.combate.proyectiles import (
     Proyectil,
     actualizar_proyectiles,
@@ -28,7 +28,8 @@ __all__ = [
     "Boomerang",
     "COLORES_CABALLERO",
     "EscudoInvulnerabilidad",
-    "GestorPlataformasDinamicas",
+    "GestorMurosTacticos",
+    "MuroTactico",
     "OndaSuelo",
     "Proyectil",
     "RayoCielo",
