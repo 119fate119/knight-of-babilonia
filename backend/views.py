@@ -28,7 +28,11 @@ def input_tecla(request):
 
 def generar_imagen(request):
     tecla = request.GET.get("tecla", "").lower().strip()
-    frame_bytes = MOTOR_GLOBAL.ejecutar_tick_y_renderizar(tecla_puntual=tecla if tecla else None)
+    if tecla:
+        frame_bytes = MOTOR_GLOBAL.ejecutar_tick_y_renderizar(tecla_puntual=tecla)
+    else:
+        MOTOR_GLOBAL.iniciar_productor()
+        frame_bytes, _ = MOTOR_GLOBAL.obtener_ultimo_frame(timeout=0.5)
     if frame_bytes is None:
         return HttpResponse("Error al generar fotograma", status=500)
     return HttpResponse(frame_bytes, content_type="image/jpeg")

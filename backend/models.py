@@ -1,4 +1,5 @@
-from django.db import models
+from django.db import models, transaction
+from django.db.models import F
 
 # Create your models here.
 class Personaje(models.Model):
@@ -24,7 +25,7 @@ class EstadisticaGlobal(models.Model):
 
     @classmethod
     def registrar_muerte(cls, cantidad=1):
-        obj = cls.obtener()
-        obj.muertes += cantidad
-        obj.save()
-        return obj.muertes
+        with transaction.atomic():
+            cls.objects.get_or_create(id=1)
+            cls.objects.filter(id=1).update(muertes=F("muertes") + cantidad)
+            return cls.objects.values_list("muertes", flat=True).get(id=1)

@@ -1,7 +1,6 @@
 """Motor de juego en RAM con estado tipado y persistencia desacoplada de EstadisticaGlobal."""
 
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
 import threading
 import time
@@ -39,10 +38,10 @@ def _obtener_muertes_orm():
     return EstadisticaGlobal.obtener().muertes
 
 
-def _registrar_muerte_orm():
+def _registrar_muerte_orm(cantidad=1):
     from backend.models import EstadisticaGlobal
 
-    return EstadisticaGlobal.registrar_muerte(1)
+    return EstadisticaGlobal.registrar_muerte(cantidad)
 
 
 class MotorTiempoReal:
@@ -71,9 +70,16 @@ class MotorTiempoReal:
         self.estado = EstadoJuego()
         self.jugador = None
         self.muertes_totales = 0
+        self._muertes_pendientes_db = 0
         self.fondo_selector_cache = None
         self._selector_cache_sucio = False
         self.inicializado = False
+
+        self._frame_cond = threading.Condition()
+        self._ultimo_frame_bytes = None
+        self._ultimo_frame_seq = 0
+        self._productor_hilo = None
+        self._productor_activo = False
 
     def sincronizar_muertes_db(self):
         try:
@@ -83,12 +89,33 @@ class MotorTiempoReal:
         return self.muertes_totales
 
     def registrar_muerte(self):
-        try:
-            self.muertes_totales = int(self._registrar_muerte_fn())
-        except Exception:
-            self.muertes_totales += 1
-        # Regeneración perezosa: se hace en renderizar_frame() al volver al selector.
+        self.muertes_totales += 1
+        self._muertes_pendientes_db += 1
+        # Limpiar caché obsoleta del selector; se regenerará al volver al selector.
+        self.fondo_selector_cache = None
         self._selector_cache_sucio = True
+        return self.muertes_totales
+
+    def flush_muertes_db(self):
+        """Persiste en DB las muertes acumuladas en memoria fuera del tick."""
+        with self.lock:
+            pendientes = self._muertes_pendientes_db
+            if pendientes <= 0:
+                return self.muertes_totales
+            self._muertes_pendientes_db = 0
+
+        try:
+            try:
+                total = int(self._registrar_muerte_fn(pendientes))
+            except TypeError:
+                total = self.muertes_totales
+                for _ in range(pendientes):
+                    total = int(self._registrar_muerte_fn())
+            with self.lock:
+                self.muertes_totales = total
+        except Exception:
+            with self.lock:
+                self._muertes_pendientes_db += pendientes
         return self.muertes_totales
 
     def _regenerar_cache_fondo_selector(self):
@@ -103,8 +130,9 @@ class MotorTiempoReal:
         self.fondo_selector_cache = img_fondo
         self._selector_cache_sucio = False
 
-    def reiniciar_a_selector(self):
-        self.sincronizar_muertes_db()
+    def reiniciar_a_selector(self, sincronizar_db=False):
+        if sincronizar_db:
+            self.sincronizar_muertes_db()
         self.fondo_selector_cache = None
         self._selector_cache_sucio = True
         estado_lab = LaberintoSelector.generar_estado(self.ancho_pers, self.alto_pers)
@@ -130,7 +158,7 @@ class MotorTiempoReal:
 
     def asegurar_inicializado(self):
         if not self.inicializado or self.jugador is None:
-            return self.reiniciar_a_selector()
+            return self.reiniciar_a_selector(sincronizar_db=True)
         return True
 
     def actualizar_input(self, tecla, accion, x=None, y=None):
@@ -233,30 +261,72 @@ class MotorTiempoReal:
             if not self.avanzar_tick(tecla_puntual=tecla_puntual):
                 return None
             img = self.renderizar_frame()
+            hay_pendientes = self._muertes_pendientes_db > 0
+
+        if hay_pendientes:
+            self.flush_muertes_db()
 
         ok, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         if not ok:
             return None
         return buffer.tobytes()
 
-    def generador_stream_mjpeg(self):
-        """Generador continuo para StreamingHttpResponse."""
-        while True:
+    def _publicar_frame(self, frame_bytes):
+        with self._frame_cond:
+            self._ultimo_frame_bytes = frame_bytes
+            self._ultimo_frame_seq += 1
+            self._frame_cond.notify_all()
+
+    def _bucle_productor(self):
+        while self._productor_activo:
             t0 = time.perf_counter()
             frame_bytes = self.ejecutar_tick_y_renderizar()
-            if frame_bytes is None:
-                time.sleep(0.1)
-                continue
-
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
-            )
-
+            if frame_bytes is not None:
+                self._publicar_frame(frame_bytes)
             transcurrido = time.perf_counter() - t0
             espera = self.FRAME_TIME - transcurrido
             if espera > 0:
                 time.sleep(espera)
+
+    def iniciar_productor(self):
+        with self._frame_cond:
+            if self._productor_activo and self._productor_hilo is not None and self._productor_hilo.is_alive():
+                return
+            self._productor_activo = True
+            self._productor_hilo = threading.Thread(
+                target=self._bucle_productor,
+                name="MotorTiempoReal-Productor",
+                daemon=True,
+            )
+            self._productor_hilo.start()
+
+    def detener_productor(self):
+        with self._frame_cond:
+            self._productor_activo = False
+            self._frame_cond.notify_all()
+
+    def obtener_ultimo_frame(self, ultimo_seq=None, timeout=0.5):
+        """Espera y devuelve (frame_bytes, seq) del último frame publicado."""
+        with self._frame_cond:
+            if ultimo_seq is not None and self._ultimo_frame_seq == ultimo_seq:
+                self._frame_cond.wait(timeout=timeout)
+            elif self._ultimo_frame_bytes is None:
+                self._frame_cond.wait(timeout=timeout)
+            return self._ultimo_frame_bytes, self._ultimo_frame_seq
+
+    def generador_stream_mjpeg(self):
+        """Generador continuo para StreamingHttpResponse (consumidor sin avanzar ticks)."""
+        self.iniciar_productor()
+        ultimo_seq = None
+        while True:
+            frame_bytes, seq = self.obtener_ultimo_frame(ultimo_seq=ultimo_seq, timeout=0.5)
+            if frame_bytes is None or seq == ultimo_seq:
+                continue
+            ultimo_seq = seq
+            yield (
+                b"--frame\r\n"
+                b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
+            )
 
 
 MOTOR_GLOBAL = MotorTiempoReal(base_path=str(Path(__file__).resolve().parents[2]))
