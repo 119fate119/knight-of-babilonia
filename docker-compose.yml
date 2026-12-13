@@ -1,0 +1,26 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    volumes:
+      - .:/api
+    environment:
+      DATABASE_URL: postgres://alumno:ldp@db:5432/postgres
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_PASSWORD: ldp
+      POSTGRES_USER: alumno
+      POSTGRES_DB: postgres
+    volumes: ["db_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alumno -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+volumes:
+  db_data:
